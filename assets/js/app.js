@@ -38,12 +38,10 @@ function navMarkup() {
           <div class="flex min-w-0 flex-1 items-center gap-3 md:mx-8">
             <span class="shrink-0 rounded-sm bg-[#d71920] px-2 py-1 text-[10px] font-black uppercase tracking-wide">Breaking</span>
             <div class="overflow-hidden">
-              <div class="ticker flex w-max gap-8 text-slate-100">
-                <span>Rwanda documentary archives gain new digital audiences.</span>
-                <span>Ubukungu: cooperatives drive rural income.</span>
-                <span>Diplomacy brief: culture strengthens diaspora ties.</span>
-                <span>Ikoranabuhanga: AI tools support Kinyarwanda newsrooms.</span>
+            <div class="ticker flex w-max gap-8 text-slate-100" id="top-ticker">
+                <span>Loading breaking news...</span>
               </div>
+
             </div>
           </div>
         </div>
@@ -487,13 +485,24 @@ function bindAdminActions() {
     adminStatus("Syncing seed data to Firestore...");
     try {
       const message = await window.FirebaseDB.seedDatabase(database);
+      // After seeding, show verification counts so it's obvious data exists in Firestore.
+      if (window.FirebaseDB?.verifyFirestoreCounts) {
+        const counts = await window.FirebaseDB.verifyFirestoreCounts();
+        adminStatus(
+          `${message} (Firestore: categories=${counts.categories}, articles=${counts.articles}, journalists=${counts.journalists})`,
+          "success"
+        );
+      } else {
+        adminStatus(message, "success");
+      }
+
       await hydrateFromDatabase();
       refreshLists();
-      adminStatus(message, "success");
     } catch (error) {
       adminStatus(`Firestore seed failed: ${error.message}`, "error");
     }
   });
+
 
   $("[data-new-journalist-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -810,8 +819,10 @@ function renderJournalistPortal() {
                 </div>
                 <textarea name="excerpt" class="focus-ring min-h-24 rounded-sm border border-slate-700 px-4 py-3" placeholder="Short summary" required></textarea>
                 <textarea name="content" class="focus-ring min-h-72 rounded-sm border border-slate-700 px-4 py-3" placeholder="Full article. Use a blank line between paragraphs." required></textarea>
-                <input name="image" class="focus-ring rounded-sm border border-slate-700 px-4 py-3" placeholder="Featured image URL">
+                <input name="image" class="focus-ring rounded-sm border border-slate-700 px-4 py-3" placeholder="Featured image URL (optional)">
+                <input type="file" accept="image/*" class="focus-ring rounded-sm border border-slate-700 px-4 py-3" />
                 <input name="tags" class="focus-ring rounded-sm border border-slate-700 px-4 py-3" placeholder="Tags, comma separated">
+
                 <button class="w-fit rounded-sm bg-[#d71920] px-5 py-3 font-black text-white">Publish Article</button>
               </form>
             </section>
@@ -862,7 +873,14 @@ function renderJournalistPortal() {
     const form = event.currentTarget;
     const username = form.username.value.trim();
     const password = form.password.value;
-    currentJournalist = users.find((user) => user.username === username && user.password === password && user.status !== "disabled");
+    const usernameNorm = username.trim().toLowerCase();
+    currentJournalist = users.find(
+      (user) =>
+        String(user.username || user.id || "").trim().toLowerCase() === usernameNorm &&
+        user.password === password &&
+        user.status !== "disabled"
+    );
+
 
     if (!currentJournalist || currentJournalist.role === "Main Admin") {
       $("[data-journalist-login-error]").classList.remove("hidden");
@@ -879,18 +897,45 @@ function renderJournalistPortal() {
     if (!currentJournalist) return;
 
     const form = event.currentTarget;
+
+    // Option 2 (Base64/local): convert selected image file to a data URL.
+    // The journalist form uses a text input for image URL; keep it as fallback.
+    const fileInput = form.querySelector('input[type="file"]');
+    const file = fileInput?.files?.[0];
+
+    const fileToDataUrl = (f) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
+        reader.readAsDataURL(f);
+      });
+
+    let imageValue = (form.image?.value || "").trim();
+    if (file) {
+      try {
+        imageValue = await fileToDataUrl(file);
+      } catch (e) {
+        console.warn("Image file could not be converted to Base64. Falling back to URL.", e);
+      }
+    }
+    if (!imageValue) {
+      imageValue = "https://images.unsplash.com/photo-1495020689067-958852a7765e?auto=format&fit=crop&w=1200&q=80";
+    }
+
     const article = {
       title: form.title.value.trim(),
       category: form.category.value,
       excerpt: form.excerpt.value.trim(),
       content: form.content.value.trim(),
-      image: form.image.value.trim() || "https://images.unsplash.com/photo-1495020689067-958852a7765e?auto=format&fit=crop&w=1200&q=80",
+      image: imageValue,
       tags: form.tags.value,
       status: form.status.value,
       author: currentJournalist.name,
       featured: false,
       createdAtMs: Date.now(),
     };
+
 
     try {
       const saved = window.FirebaseDB?.addArticle ? await window.FirebaseDB.addArticle(article) : {
